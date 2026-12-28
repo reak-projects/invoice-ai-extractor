@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+/venv/
+/.env
+/.env.*
+!/.env.example
+/data/Invoices.xlsx
+/data/Invoices.xlsx.lock
+/data/.Invoices.*.tmp.xlsx
+/data/onedrive-auth.enc
+/data/onedrive-auth.enc.lock
+/data/onedrive-*.lock

@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: invoice-ai-extractor-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: DEMO_MODE
+        value: "true"
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_VISION_MODEL
+        value: gpt-6-luna
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: MAX_UPLOAD_BYTES
+        value: "20971520"
+      - key: DEMO_RATE_LIMIT_PER_MINUTE
+        value: "5"

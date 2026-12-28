@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+python-multipart
+Pillow
+openai
+pydantic
+openpyxl>=3.1,<4
+msal>=1.31,<2
+cryptography>=44,<47
+httpx>=0.27,<1
+requests>=2.31,<3
+python-dotenv>=1.0,<2
