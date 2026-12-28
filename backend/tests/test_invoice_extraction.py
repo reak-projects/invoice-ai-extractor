@@ -247,18 +247,24 @@ class DemoConfigurationTests(unittest.TestCase):
         self.assertEqual(response.json()["max_upload_bytes"], 1234)
 
     def test_cors_origins_accept_explicit_origins_and_reject_wildcard(self):
+        production_origin = "https://invoice-ai-extractor-phi.vercel.app"
         with patch.dict(
             os.environ,
             {
                 "CORS_ALLOWED_ORIGINS": (
-                    "https://demo.example.com, https://preview.example.com"
+                    "http://localhost:5173, http://127.0.0.1:5173, "
+                    f"{production_origin}"
                 )
             },
             clear=True,
         ):
             self.assertEqual(
                 main._cors_allowed_origins(),
-                ["https://demo.example.com", "https://preview.example.com"],
+                [
+                    "http://localhost:5173",
+                    "http://127.0.0.1:5173",
+                    production_origin,
+                ],
             )
 
         with patch.dict(
