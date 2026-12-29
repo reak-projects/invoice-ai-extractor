@@ -3,6 +3,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from datetime import date
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-import httpx2
+import httpx
 from openai import APIStatusError
 from openai.types.responses import ResponseUsage
 from PIL import Image, ImageDraw
@@ -24,6 +25,7 @@ from invoice_validation import validate_invoice_calculations
 from usage_tracking import build_api_usage
 
 TEMPLATE_PATH = Path(invoice_service.__file__).resolve().parent / "data" / "Invoices.xlsx"
+MEGHA_FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "megha_motors_rate_table.png"
 
 
 def text_value(value=None, status="missing"):
@@ -60,10 +62,18 @@ def sample_invoice():
             "items": [
                 {
                     "description": text_value("Service", "found"),
+                    "item_code": text_value(),
+                    "brand": text_value(),
+                    "handwritten_mrp": number_value(),
                     "hsn_sac": text_value(),
                     "quantity": number_value(1, "found"),
                     "unit": text_value("item", "found"),
                     "rate": number_value(100, "found"),
+                    "discount_percentage": number_value(0, "found"),
+                    "extra_discount_percentage": number_value(0, "found"),
+                    "discount_amount": number_value(0, "found"),
+                    "net_rate": number_value(100, "found"),
+                    "gst_percentage": number_value(5, "found"),
                     "taxable_amount": number_value(100, "found"),
                 }
             ],
@@ -84,6 +94,57 @@ def sample_invoice():
             },
         }
     )
+
+
+def megha_invoice():
+    invoice = sample_invoice()
+    item = invoice.items[0]
+    invoice.items = [
+        item.model_copy(
+            update={
+                "quantity": NumberValue(value=2, status="found"),
+                "item_code": TextValue(value="MEI 300610", status="found"),
+                "brand": TextValue(value=None, status="missing"),
+                "handwritten_mrp": NumberValue(value=None, status="missing"),
+                "hsn_sac": TextValue(value="87089900", status="found"),
+                "rate": NumberValue(value=4386, status="found"),
+                "discount_percentage": NumberValue(value=40, status="found"),
+                "extra_discount_percentage": NumberValue(value=10, status="found"),
+                "discount_amount": NumberValue(value=0, status="found"),
+                "net_rate": NumberValue(value=2368.44, status="found"),
+                "gst_percentage": NumberValue(value=18, status="found"),
+                "taxable_amount": NumberValue(value=4736.88, status="found"),
+            }
+        ),
+        item.model_copy(
+            update={
+                "description": text_value("Clutch set", "found"),
+                "item_code": TextValue(value="6519004E002C", status="found"),
+                "brand": TextValue(value=None, status="missing"),
+                "handwritten_mrp": NumberValue(value=None, status="missing"),
+                "hsn_sac": TextValue(value="87089300", status="found"),
+                "quantity": NumberValue(value=1, status="found"),
+                "rate": NumberValue(value=2654, status="found"),
+                "discount_percentage": NumberValue(value=29, status="found"),
+                "extra_discount_percentage": NumberValue(value=10, status="found"),
+                "discount_amount": NumberValue(value=50, status="found"),
+                "net_rate": NumberValue(value=1645.91, status="found"),
+                "gst_percentage": NumberValue(value=18, status="found"),
+                "taxable_amount": NumberValue(value=1645.91, status="found"),
+            }
+        ),
+    ]
+    invoice.tax.cgst_rate = NumberValue(value=9, status="found")
+    invoice.tax.cgst_amount = NumberValue(value=574.45, status="found")
+    invoice.tax.sgst_rate = NumberValue(value=9, status="found")
+    invoice.tax.sgst_amount = NumberValue(value=574.45, status="found")
+    invoice.tax.igst_rate = NumberValue(value=0, status="found")
+    invoice.tax.igst_amount = NumberValue(value=0, status="found")
+    invoice.tax.total_tax = NumberValue(value=1148.90, status="found")
+    invoice.totals.subtotal = NumberValue(value=6382.79, status="found")
+    invoice.totals.rounding_adjustment = NumberValue(value=0.31, status="found")
+    invoice.totals.grand_total = NumberValue(value=7532, status="found")
+    return invoice
 
 
 def make_png():
@@ -117,6 +178,137 @@ def sample_provider_usage(input_tokens=100, output_tokens=50, cached_tokens=0):
 
 
 class InvoiceValidationTests(unittest.TestCase):
+    def test_cgst_sgst_can_verify_grand_total_without_extracted_total_tax(self):
+        invoice = sample_invoice()
+        invoice.totals.subtotal = NumberValue(value=31100, status="found")
+        invoice.items[0].taxable_amount = NumberValue(value=31100, status="found")
+        invoice.items[0].net_rate = NumberValue(value=31100, status="found")
+        invoice.tax.cgst_rate = NumberValue(value=9, status="found")
+        invoice.tax.cgst_amount = NumberValue(value=2799, status="found")
+        invoice.tax.sgst_rate = NumberValue(value=9, status="found")
+        invoice.tax.sgst_amount = NumberValue(value=2799, status="found")
+        invoice.items[0].gst_percentage = NumberValue(value=18, status="found")
+        invoice.tax.igst_amount = NumberValue(value=None, status="missing")
+        invoice.tax.total_tax = NumberValue(value=None, status="missing")
+        invoice.totals.rounding_adjustment = NumberValue(
+            value=None,
+            status="missing",
+        )
+        invoice.totals.grand_total = NumberValue(value=36698, status="found")
+
+        checks = validate_invoice_calculations(invoice)
+        gst_check = next(
+            check for check in checks if check.name == "gst_components_vs_total_tax"
+        )
+        grand_total_check = next(
+            check
+            for check in checks
+            if check.name == "subtotal_tax_rounding_vs_grand_total"
+        )
+
+        self.assertFalse(any(check.status == "failed" for check in checks))
+        self.assertEqual(gst_check.status, "not_verifiable")
+        self.assertEqual(gst_check.expected, 5598)
+        self.assertIsNone(gst_check.actual)
+        self.assertIn("calculated, not extracted", gst_check.message)
+        self.assertEqual(grand_total_check.status, "passed")
+        self.assertEqual(grand_total_check.expected, 36698)
+        self.assertEqual(grand_total_check.actual, 36698)
+        self.assertIn("calculated GST component sum", grand_total_check.message)
+
+    def test_igst_can_be_used_when_total_tax_is_missing(self):
+        invoice = sample_invoice()
+        invoice.tax.cgst_rate = NumberValue(value=None, status="missing")
+        invoice.tax.cgst_amount = NumberValue(value=None, status="missing")
+        invoice.tax.sgst_rate = NumberValue(value=None, status="missing")
+        invoice.tax.sgst_amount = NumberValue(value=None, status="missing")
+        invoice.tax.igst_rate = NumberValue(value=18, status="found")
+        invoice.tax.igst_amount = NumberValue(value=18, status="found")
+        invoice.items[0].gst_percentage = NumberValue(value=18, status="found")
+        invoice.tax.total_tax = NumberValue(value=None, status="missing")
+        invoice.totals.rounding_adjustment = NumberValue(
+            value=None,
+            status="missing",
+        )
+        invoice.totals.grand_total = NumberValue(value=118, status="found")
+
+        checks = validate_invoice_calculations(invoice)
+        gst_check = next(
+            check for check in checks if check.name == "gst_components_vs_total_tax"
+        )
+        grand_total_check = next(
+            check
+            for check in checks
+            if check.name == "subtotal_tax_rounding_vs_grand_total"
+        )
+
+        self.assertFalse(any(check.status == "failed" for check in checks))
+        self.assertEqual(gst_check.status, "not_verifiable")
+        self.assertEqual(gst_check.expected, 18)
+        self.assertIsNone(gst_check.actual)
+        self.assertEqual(grand_total_check.status, "passed")
+        self.assertEqual(grand_total_check.expected, 118)
+
+    def test_extracted_total_tax_is_used_and_compared_with_components(self):
+        checks = validate_invoice_calculations(sample_invoice())
+
+        gst_check = next(
+            check for check in checks if check.name == "gst_components_vs_total_tax"
+        )
+        grand_total_check = next(
+            check
+            for check in checks
+            if check.name == "subtotal_tax_rounding_vs_grand_total"
+        )
+
+        self.assertEqual(gst_check.status, "passed")
+        self.assertEqual(gst_check.expected, 5)
+        self.assertEqual(gst_check.actual, 5)
+        self.assertEqual(grand_total_check.status, "passed")
+        self.assertIn("extracted total tax", grand_total_check.message)
+
+    def test_incomplete_gst_components_do_not_become_zero(self):
+        invoice = sample_invoice()
+        invoice.tax.cgst_amount = NumberValue(value=10, status="found")
+        invoice.tax.sgst_amount = NumberValue(value=None, status="missing")
+        invoice.tax.igst_amount = NumberValue(value=None, status="missing")
+        invoice.tax.total_tax = NumberValue(value=None, status="missing")
+        invoice.totals.grand_total = NumberValue(value=110, status="found")
+
+        checks = validate_invoice_calculations(invoice)
+        gst_check = next(
+            check for check in checks if check.name == "gst_components_vs_total_tax"
+        )
+        grand_total_check = next(
+            check
+            for check in checks
+            if check.name == "subtotal_tax_rounding_vs_grand_total"
+        )
+
+        self.assertEqual(gst_check.status, "not_verifiable")
+        self.assertIsNone(gst_check.expected)
+        self.assertEqual(grand_total_check.status, "not_verifiable")
+
+    def test_mismatch_between_components_and_extracted_total_tax_fails(self):
+        invoice = sample_invoice()
+        invoice.tax.total_tax = NumberValue(value=6, status="found")
+        invoice.totals.grand_total = NumberValue(value=106, status="found")
+
+        checks = validate_invoice_calculations(invoice)
+        gst_check = next(
+            check for check in checks if check.name == "gst_components_vs_total_tax"
+        )
+        grand_total_check = next(
+            check
+            for check in checks
+            if check.name == "subtotal_tax_rounding_vs_grand_total"
+        )
+
+        self.assertEqual(gst_check.status, "failed")
+        self.assertEqual(gst_check.expected, 5)
+        self.assertEqual(gst_check.actual, 6)
+        self.assertEqual(grand_total_check.status, "passed")
+
     def test_found_zero_is_distinct_from_missing(self):
         explicit_zero = NumberValue(value=0, status="found")
         missing = NumberValue(value=None, status="missing")
@@ -139,15 +331,79 @@ class InvoiceValidationTests(unittest.TestCase):
         self.assertTrue(checks)
         self.assertTrue(all(check.status == "passed" for check in checks))
 
-    def test_rate_check_is_not_inferred_for_multiple_line_items(self):
+    def test_megha_invoice_item_math_and_component_tax_rates(self):
+        checks = validate_invoice_calculations(megha_invoice())
+        checks_by_name = {check.name: check for check in checks}
+
+        self.assertEqual(
+            checks_by_name[
+                "line_item_1_quantity_times_n_rate_vs_amount"
+            ].status,
+            "passed",
+        )
+        self.assertEqual(
+            checks_by_name[
+                "line_item_1_quantity_times_n_rate_vs_amount"
+            ].expected,
+            4736.88,
+        )
+        self.assertEqual(
+            checks_by_name[
+                "line_item_2_quantity_times_n_rate_vs_amount"
+            ].expected,
+            1645.91,
+        )
+        self.assertEqual(
+            checks_by_name["line_items_vs_subtotal"].status,
+            "passed",
+        )
+        self.assertEqual(
+            checks_by_name["gst_rate_calculation"].status,
+            "passed",
+        )
+        self.assertAlmostEqual(
+            checks_by_name["gst_rate_calculation"].expected,
+            1148.9022,
+        )
+        self.assertEqual(
+            checks_by_name["line_item_1_gst_percentage_vs_tax_components"].status,
+            "passed",
+        )
+        self.assertEqual(
+            checks_by_name["line_item_2_gst_percentage_vs_tax_components"].status,
+            "passed",
+        )
+
+    def test_item_arithmetic_is_not_verifiable_for_missing_or_unreadable_values(self):
+        for status in ("missing", "unreadable"):
+            with self.subTest(status=status):
+                invoice = sample_invoice()
+                invoice.items[0].net_rate = NumberValue(value=None, status=status)
+
+                checks = validate_invoice_calculations(invoice)
+                item_check = next(
+                    check
+                    for check in checks
+                    if check.name
+                    == "line_item_1_quantity_times_n_rate_vs_amount"
+                )
+                self.assertEqual(item_check.status, "not_verifiable")
+                self.assertIsNone(item_check.expected)
+
+    def test_quantity_net_rate_amount_mismatch_fails(self):
         invoice = sample_invoice()
-        invoice.items.append(invoice.items[0].model_copy(deep=True))
+        invoice.items[0].net_rate = NumberValue(value=99, status="found")
 
         checks = validate_invoice_calculations(invoice)
-        rate_check = next(
-            check for check in checks if check.name == "gst_rate_calculation"
+        item_check = next(
+            check
+            for check in checks
+            if check.name == "line_item_1_quantity_times_n_rate_vs_amount"
         )
-        self.assertEqual(rate_check.status, "not_verifiable")
+
+        self.assertEqual(item_check.status, "failed")
+        self.assertEqual(item_check.expected, 99)
+        self.assertEqual(item_check.actual, 100)
 
 
 class UsageTrackingTests(unittest.TestCase):
@@ -337,6 +593,19 @@ class FakeAsyncOpenAI:
 
 
 class VisionServiceTests(unittest.IsolatedAsyncioTestCase):
+    def test_prompt_and_schema_distinguish_printed_rate_fields(self):
+        prompt = invoice_service.EXTRACTION_INSTRUCTIONS.lower()
+        self.assertIn("handwritten notes", prompt)
+        self.assertIn("printed rate column before discounts", prompt)
+        self.assertIn("printed n.rate after discounts", prompt)
+        self.assertIn("printed amount before gst", prompt)
+
+        item_fields = InvoiceExtraction.model_json_schema()["$defs"]["LineItem"][
+            "properties"
+        ]
+        self.assertIn("before discounts; not N.Rate", item_fields["rate"]["description"])
+        self.assertIn("printed N.Rate value", item_fields["net_rate"]["description"])
+
     async def test_defaults_to_gpt_6_luna(self):
         fake_client = FakeAsyncOpenAI(
             sample_invoice(), usage=sample_provider_usage()
@@ -433,6 +702,70 @@ class VisionServiceTests(unittest.IsolatedAsyncioTestCase):
         encoded = pdf_input["file_data"].split(",", maxsplit=1)[1]
         self.assertEqual(base64.b64decode(encoded), pdf_bytes)
 
+    async def test_megha_fixture_is_sent_unchanged_with_structured_golden_values(self):
+        invoice = megha_invoice()
+        fake_client = FakeAsyncOpenAI(
+            invoice,
+            usage=sample_provider_usage(),
+            model="gpt-6-luna",
+        )
+        image_bytes = MEGHA_FIXTURE_PATH.read_bytes()
+
+        with (
+            patch.dict(
+                os.environ,
+                {"OPENAI_API_KEY": "test-key-not-sent"},
+                clear=True,
+            ),
+            patch.object(invoice_service, "AsyncOpenAI", return_value=fake_client),
+        ):
+            result = await invoice_service.analyze_invoice_file(
+                image_bytes,
+                "image/png",
+                MEGHA_FIXTURE_PATH.name,
+            )
+
+        call = fake_client.responses.call
+        self.assertIsNotNone(call)
+        assert call is not None
+        image_input = call["input"][1]["content"][1]
+        encoded = image_input["image_url"].split(",", maxsplit=1)[1]
+        self.assertEqual(base64.b64decode(encoded), image_bytes)
+        self.assertEqual(
+            [
+                (
+                    item.item_code.value,
+                    item.brand.value,
+                    item.handwritten_mrp.value,
+                    item.hsn_sac.value,
+                    item.rate.value,
+                    item.net_rate.value,
+                    item.taxable_amount.value,
+                )
+                for item in result.extraction.items
+            ],
+            [
+                (
+                    "MEI 300610",
+                    None,
+                    None,
+                    "87089900",
+                    4386,
+                    2368.44,
+                    4736.88,
+                ),
+                (
+                    "6519004E002C",
+                    None,
+                    None,
+                    "87089300",
+                    2654,
+                    1645.91,
+                    1645.91,
+                ),
+            ],
+        )
+
     async def test_missing_provider_model_is_not_replaced_by_requested_model(self):
         fake_client = FakeAsyncOpenAI(
             sample_invoice(),
@@ -458,8 +791,8 @@ class VisionServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.model)
 
     async def test_provider_failure_does_not_create_success_usage(self):
-        request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
-        response = httpx2.Response(429, request=request, json={"error": "failed"})
+        request = httpx.Request("POST", "https://api.openai.com/v1/responses")
+        response = httpx.Response(429, request=request, json={"error": "failed"})
         provider_error = APIStatusError(
             "Provider request failed", response=response, body={"error": "failed"}
         )
@@ -491,6 +824,179 @@ class VisionServiceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class InvoiceEndpointTests(unittest.IsolatedAsyncioTestCase):
+    def test_multipart_receipt_date_is_forwarded_to_purchase_writer(self):
+        analysis = invoice_service.InvoiceAnalysisResult(
+            extraction=sample_invoice(),
+            model="gpt-6-luna",
+            provider_usage=sample_provider_usage(),
+        )
+        requested_received_date = date(2026, 12, 28)
+
+        with (
+            patch.object(main, "DEMO_MODE", False),
+            patch.dict(
+                os.environ,
+                {"PURCHASE_IMPORTS_PATH": "/configured/purchase.xlsx"},
+                clear=True,
+            ),
+            patch(
+                "main.analyze_invoice_file",
+                new=AsyncMock(return_value=analysis),
+            ),
+            patch(
+                "main.add_purchase_import_invoice",
+                return_value=SimpleNamespace(status="added", message="added"),
+            ) as add_purchase_import,
+        ):
+            response = TestClient(main.app).post(
+                "/upload-invoice",
+                files={"file": ("invoice.png", make_png(), "image/png")},
+                data={"received_date": requested_received_date.isoformat()},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        add_purchase_import.assert_called_once_with(
+            analysis.extraction,
+            received_date=requested_received_date,
+        )
+
+    async def test_purchase_upload_uses_receipt_date_not_invoice_date(self):
+        invoice = sample_invoice()
+        invoice.invoice.invoice_date = TextValue(
+            value="2026-01-15",
+            status="found",
+        )
+        analysis = invoice_service.InvoiceAnalysisResult(
+            extraction=invoice,
+            model="gpt-6-luna",
+            provider_usage=sample_provider_usage(),
+        )
+        received_date = date(2026, 12, 29)
+        upload = UploadFile(file=BytesIO(make_png()), filename="invoice.png")
+
+        with (
+            patch.object(main, "DEMO_MODE", False),
+            patch.object(
+                main,
+                "date",
+                SimpleNamespace(today=lambda: received_date),
+            ),
+            patch.dict(
+                os.environ,
+                {"PURCHASE_IMPORTS_PATH": "/configured/purchase.xlsx"},
+                clear=True,
+            ),
+            patch(
+                "main.analyze_invoice_file",
+                new=AsyncMock(return_value=analysis),
+            ),
+            patch(
+                "main.add_purchase_import_invoice",
+                return_value=SimpleNamespace(status="added", message="added"),
+            ) as add_purchase_import,
+        ):
+            response = await main.upload_invoice(upload)
+
+        add_purchase_import.assert_called_once_with(
+            invoice,
+            received_date=received_date,
+        )
+        self.assertEqual(invoice.invoice.invoice_date.value, "2026-01-15")
+        self.assertEqual(response["register"]["status"], "added")
+
+    async def test_purchase_upload_accepts_an_independent_receipt_date_override(self):
+        analysis = invoice_service.InvoiceAnalysisResult(
+            extraction=sample_invoice(),
+            model="gpt-6-luna",
+            provider_usage=sample_provider_usage(),
+        )
+        upload = UploadFile(file=BytesIO(make_png()), filename="invoice.png")
+        requested_received_date = date(2026, 12, 28)
+
+        with (
+            patch.object(main, "DEMO_MODE", False),
+            patch.dict(
+                os.environ,
+                {"PURCHASE_IMPORTS_PATH": "/configured/purchase.xlsx"},
+                clear=True,
+            ),
+            patch(
+                "main.analyze_invoice_file",
+                new=AsyncMock(return_value=analysis),
+            ),
+            patch(
+                "main.add_purchase_import_invoice",
+                return_value=SimpleNamespace(status="added", message="added"),
+            ) as add_purchase_import,
+        ):
+            await main.upload_invoice(
+                upload,
+                received_date=requested_received_date,
+            )
+
+        add_purchase_import.assert_called_once_with(
+            analysis.extraction,
+            received_date=requested_received_date,
+        )
+
+    async def test_configured_purchase_workbook_is_the_only_register_target(self):
+        from openpyxl import Workbook, load_workbook
+
+        from purchase_import_writer import PURCHASE_IMPORT_HEADERS
+
+        analysis = invoice_service.InvoiceAnalysisResult(
+            extraction=sample_invoice(),
+            model="gpt-6-luna",
+            provider_usage=sample_provider_usage(),
+        )
+        upload = UploadFile(file=BytesIO(make_png()), filename="invoice.png")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            purchase_path = Path(temp_dir) / "purchase_imports_file.xlsx"
+            workbook = Workbook()
+            sheet = workbook.active
+            sheet.title = "Sheet1"
+            sheet.append(PURCHASE_IMPORT_HEADERS)
+            sheet.append(["OLD-001", *([None] * 45)])
+            sheet["I2"] = "29OLDGSTIN"
+            workbook.create_sheet("Sheet2")["A1"] = "Leave unchanged"
+            workbook.save(purchase_path)
+            workbook.close()
+
+            with (
+                patch.object(main, "DEMO_MODE", False),
+                patch.dict(
+                    os.environ,
+                    {"PURCHASE_IMPORTS_PATH": str(purchase_path)},
+                    clear=True,
+                ),
+                patch(
+                    "main.analyze_invoice_file",
+                    new=AsyncMock(return_value=analysis),
+                ),
+                patch("main.add_invoice") as legacy_register,
+                TestClient(main.app) as client,
+            ):
+                response = await main.upload_invoice(upload)
+                download_response = client.get("/download-invoice-register")
+
+            legacy_register.assert_not_called()
+            self.assertEqual(response["register"]["status"], "added")
+            self.assertEqual(download_response.status_code, 200)
+            self.assertIn(
+                "purchase_imports_file.xlsx",
+                download_response.headers["content-disposition"],
+            )
+            workbook = load_workbook(purchase_path, data_only=False)
+            try:
+                sheet = workbook["Sheet1"]
+                self.assertEqual(sheet["A3"].value, "INV-TEST-1")
+                self.assertEqual(sheet["L3"].value, "Service")
+                self.assertEqual(sheet["S3"].value, "=Q3*R3")
+                self.assertEqual(workbook["Sheet2"]["A1"].value, "Leave unchanged")
+            finally:
+                workbook.close()
+
     def test_demo_rate_limit_blocks_upload_before_extraction(self):
         limiter = main.DemoUploadRateLimiter(limit=1)
         limiter.consume("testclient")
@@ -531,7 +1037,7 @@ class InvoiceEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 413)
         analyze.assert_not_called()
 
-    async def test_demo_upload_returns_results_without_register_or_onedrive_writes(self):
+    async def test_demo_upload_returns_results_without_register_writes(self):
         analysis = invoice_service.InvoiceAnalysisResult(
             extraction=sample_invoice(),
             model="gpt-6-luna",
@@ -543,7 +1049,6 @@ class InvoiceEndpointTests(unittest.IsolatedAsyncioTestCase):
             patch.object(main, "DEMO_MODE", True),
             patch("main.analyze_invoice_file", new=AsyncMock(return_value=analysis)),
             patch("main.add_invoice") as add_invoice,
-            patch.object(main.onedrive_service, "status") as onedrive_status,
         ):
             response = await main.upload_invoice(upload)
 
@@ -552,7 +1057,6 @@ class InvoiceEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("does not save", response["register"]["message"])
         self.assertIn("usage", response)
         add_invoice.assert_not_called()
-        onedrive_status.assert_not_called()
 
     async def test_upload_file_size_limit_is_enforced(self):
         upload = UploadFile(
@@ -571,21 +1075,16 @@ class InvoiceEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 413)
         analyze.assert_not_called()
 
-    def test_demo_mode_blocks_register_and_onedrive_endpoints(self):
+    def test_demo_mode_blocks_register_endpoint(self):
         with (
             patch.object(main, "DEMO_MODE", True),
             patch("main.ensure_register_exists") as ensure_register,
-            patch.object(main.onedrive_service, "status") as onedrive_status,
         ):
             with self.assertRaises(HTTPException) as register_error:
                 main.download_invoice_register()
-            with self.assertRaises(HTTPException) as onedrive_error:
-                main.get_onedrive_status()
 
         self.assertEqual(register_error.exception.status_code, 404)
-        self.assertEqual(onedrive_error.exception.status_code, 404)
         ensure_register.assert_not_called()
-        onedrive_status.assert_not_called()
 
     async def test_image_upload_returns_structured_extraction_and_checks(self):
         image_bytes = make_png()
@@ -720,13 +1219,13 @@ class InvoiceEndpointTests(unittest.IsolatedAsyncioTestCase):
                         "message": provider_message,
                     }
                 }
-                request = httpx2.Request(
+                request = httpx.Request(
                     "POST", "https://api.openai.com/v1/responses"
                 )
                 status_code = 401 if error_code == "invalid_api_key" else (
                     404 if error_code == "model_not_found" else 429
                 )
-                response = httpx2.Response(
+                response = httpx.Response(
                     status_code,
                     request=request,
                     headers={"x-request-id": f"req-{error_code}"},

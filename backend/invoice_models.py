@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ExtractionStatus = Literal["found", "missing", "unreadable"]
 CheckStatus = Literal["passed", "failed", "not_verifiable"]
@@ -55,11 +55,42 @@ class PartyFields(StrictModel):
 
 class LineItem(StrictModel):
     description: TextValue
+    item_code: TextValue = Field(
+        description="The printed item/product code; do not use the HSN/SAC code."
+    )
+    brand: TextValue = Field(
+        description="A brand explicitly printed for this line item, not a party name."
+    )
+    handwritten_mrp: NumberValue = Field(
+        description=(
+            "A handwritten value only when the document clearly labels it MRP; "
+            "unlabeled handwritten amounts are not MRP."
+        )
+    )
     hsn_sac: TextValue
     quantity: NumberValue
     unit: TextValue
-    rate: NumberValue
-    taxable_amount: NumberValue
+    rate: NumberValue = Field(
+        description="The value in the printed Rate column, before discounts; not N.Rate."
+    )
+    discount_percentage: NumberValue = Field(
+        description="The printed DIS% value, when present."
+    )
+    extra_discount_percentage: NumberValue = Field(
+        description="The printed Ex. Disc.% value, when present."
+    )
+    discount_amount: NumberValue = Field(
+        description="The printed Dis.Amt value, when present."
+    )
+    net_rate: NumberValue = Field(
+        description="The printed N.Rate value after discounts; do not derive it."
+    )
+    gst_percentage: NumberValue = Field(
+        description="The printed GST % for this item, when present."
+    )
+    taxable_amount: NumberValue = Field(
+        description="The printed Amount value before GST; do not calculate it."
+    )
 
 
 class TaxFields(StrictModel):

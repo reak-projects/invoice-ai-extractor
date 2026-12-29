@@ -86,21 +86,20 @@ GPT-6 Luna pricing is applied only when the provider reports exactly
 
 ## Local Excel Register (Fallback)
 
-The permanent master register is the existing OneDrive-synced local file at
-`/Users/regencypatel/Library/CloudStorage/OneDrive-Personal/Invoices.xlsx`.
-`INVOICE_REGISTER_PATH` defaults to this exact path; the export above makes the
-configuration explicit when starting FastAPI. It can be overridden with
-another existing `.xlsx` file path if needed.
+The legacy three-sheet register remains available by setting
+`INVOICE_REGISTER_PATH` to an existing `.xlsx` file. There is no hard-coded
+personal workbook path. If `PURCHASE_IMPORTS_PATH` is unset, the configured
+three-sheet register is the upload and download target.
 
-The register opens and updates this file directly through the local filesystem.
-It does not use Microsoft Graph or OAuth. Keep OneDrive running and wait until
-the workbook is downloaded and fully synced before uploading. It must already
+The register opens and updates the file directly through the local filesystem.
+For a OneDrive-synced folder, keep OneDrive running and wait until the workbook
+is downloaded and fully synced before uploading. The workbook must already
 contain exactly `Invoice summary`, `Items detail`, and `tax details`, with the
 expected column headers. A missing file, unavailable folder, invalid workbook,
 or missing/unexpected headers causes an actionable error; the service will not
 create a replacement workbook or initialize empty worksheets. Uploads append
-to the existing records, use the same workbook after backend restarts, and
-retain duplicate detection and file locking. Writes are saved atomically.
+to existing records, use the same configured workbook after backend restarts,
+and retain duplicate detection and file locking. Writes are saved atomically.
 
 After extraction, an invoice is automatically appended to all three sheets
 when no arithmetic check failed and both invoice number and seller GSTIN are
@@ -130,26 +129,78 @@ The existing extraction fields map to these columns:
   CGST Rate, CGST Amount, SGST Rate, SGST Amount, IGST Rate, IGST Amount, Total
   Tax, Rounding, Grand Total.
 
-The current extraction schema does not provide invoice type, currency, or
-item-level GST rate/amount. Those values are not inferred; the corresponding
-item-level GST cells remain blank.
+The line-item schema distinguishes the invoice's printed `Rate`, discount
+percentages, `N.Rate`, GST percentage, and printed `Amount`. The purchase
+workbook's `Rate` column is populated from printed `N.Rate`, while its `MRP`
+column receives the invoice's printed `Rate` value per the client's mapping.
+`ItemCode` and `Brand` come from their corresponding explicit line-item fields,
+while `HSN` continues to receive HSN/SAC. Product and supplier aliases are
+optional configuration applied only when writing Sheet1; they never alter the
+raw extraction returned by the API. `Rec_Dt` defaults to the server's receipt
+date, independent of invoice date, and can be overridden with the Received
+date control in the upload form. An explicitly identified handwritten MRP is
+kept in a separate extraction field and is not mapped to the workbook.
+Printed amount is checked against quantity multiplied by N.Rate; the workbook's
+Tax_Amt formula remains authoritative. Handwritten annotations are excluded
+from printed field values. The schema does not infer a separate item-level
+CGST/SGST/IGST amount; those workbook cells continue to use existing component
+rates and formulas.
 
-## OneDrive local sync
+## Local OneDrive Sync
 
-The invoice upload and master workbook download routes use the configured local
-path only. OneDrive's desktop sync client is responsible for making that file
-available and syncing the saved changes; no Microsoft sign-in, OAuth token, or
-Graph request is made during invoice processing. If the workbook has not
-finished syncing, is unavailable, or does not have the expected worksheet
-headers, registration fails and leaves the workbook unchanged. Wait for
-OneDrive to finish syncing before retrying.
+Workbook access uses the configured local path only. OneDrive's desktop sync
+client is responsible for making that file available and syncing saved
+changes. If the workbook has not finished syncing, is unavailable, or does not
+have the expected worksheet headers, registration fails and leaves the
+workbook unchanged. Wait for OneDrive to finish syncing before retrying.
+
+## Client Purchase Import Workbook
+
+To route validated invoice uploads and the workbook download to the client's
+existing purchase-import workbook, set `PURCHASE_IMPORTS_PATH` in
+`backend/.env` to that file's path, for example:
+
+```env
+PURCHASE_IMPORTS_PATH=~/Library/CloudStorage/OneDrive-Personal/purchase_imports_file.xlsx
+```
+
+When this setting is non-empty and `DEMO_MODE=false`, the upload flow writes
+only to the configured workbook instead of the legacy three-sheet register.
+The writer requires both `Sheet1` and `Sheet2`, validates the exact 46 headers
+in `Sheet1`, appends one row per extracted item, extends the specified
+formulas, and does not change `Sheet2`. Duplicate detection uses normalized
+supplier GSTIN and invoice number. It does not create a missing workbook; keep
+the configured path on persistent storage.
+
+Optional workbook-only aliases can be configured in `backend/.env` as JSON.
+The following values represent the client reference labels discussed for the
+MEGHA MOTORS invoice; leave the variables empty if those aliases are not
+approved for the target workbook:
+
+```env
+PURCHASE_ITEM_REFERENCE_MAP={"MEI 300610":{"item_code":"MEI CB 300610","brand":"WABCO"},"6519004E002C":{"brand":"WABCO"}}
+PURCHASE_SUPPLIER_LABEL_MAP={"MEGHA MOTORS":"MEGHA MOTORS (PURCHASE)"}
+```
+
+Keys are matched case-insensitively with whitespace normalized. Item aliases
+are looked up using the extracted printed item code. They only affect
+`ItemCode`, `Brand`, and `Customer` values written to the workbook. They do
+not rewrite the API extraction or serve as evidence that the alias appears on
+the invoice.
+
+The current extraction schema does not contain challan, order, or several
+other purchase-import fields. Those cells remain blank; the AI schema does not
+infer those fields.
+Automated tests use a temporary workbook with the specified headers and
+representative formulas/styles. Verify the client's existing workbook
+structure before configuring it for real uploads.
 
 ## Public Demo Deployment (Vercel + Render)
 
 The public demo intentionally does not use a workbook. Set `DEMO_MODE=true`
 for the Render service: validated extraction results are returned to the
-visitor, but neither the local register nor any OneDrive/Graph operation is
-accessed. The upload is held only while its request is processed and is not
+visitor, but no configured workbook is accessed. The upload is held only
+while its request is processed and is not
 written to an application-managed invoice archive. The invoice content is sent
 to OpenAI for extraction, so OpenAI's applicable data-handling and retention
 policies still apply.
@@ -161,8 +212,8 @@ policies still apply.
    `backend`.
 2. Set the required secret `OPENAI_API_KEY` in Render's environment settings.
    Do not add it to this repository, Vercel, or any `VITE_*` setting.
-3. Configure `CORS_ALLOWED_ORIGINS` to the exact HTTPS Vercel origin, for
-   example `https://your-invoice-demo.vercel.app`. Multiple exact origins can
+3. Configure `CORS_ALLOWED_ORIGINS` to the exact HTTPS Vercel origin:
+   `https://invoice-ai-extractor-phi.vercel.app`. Multiple exact origins can
    be comma-separated. Do not use `*`.
 4. Keep `DEMO_MODE=true`. The checked-in Render blueprint marks the API key
    and CORS origin as values to supply in Render and sets the default model,
@@ -189,7 +240,7 @@ policies still apply.
 | Variable | Required value / default | Purpose |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | Required secret; set only in Render | Backend OpenAI authentication |
-| `DEMO_MODE` | `true` in Render; `false` locally | Disables all workbook and OneDrive operations in public demo |
+| `DEMO_MODE` | `true` in Render; `false` locally | Disables all workbook operations in public demo |
 | `OPENAI_VISION_MODEL` | `gpt-6-luna` | Extraction model |
 | `CORS_ALLOWED_ORIGINS` | Exact frontend origin(s) | Restricts browser API access to configured frontend origins |
 | `MAX_UPLOAD_BYTES` | `20971520` (20 MiB) | Maximum invoice file size |
@@ -204,11 +255,11 @@ hosting proxy supplies client addresses and use a shared rate-limit service
 before scaling to multiple backend instances. Public visitors can incur
 OpenAI usage costs, so set provider-side spending limits and monitor usage.
 
-The demo API is intentionally unauthenticated. The register download route and
-all `/onedrive/*` routes are disabled in demo mode. Local development defaults
-to `DEMO_MODE=false` and continues to use the configured personal local
-workbook path. The app does not claim that OneDrive cloud synchronization has
-completed.
+The demo API is intentionally unauthenticated. The register download route is
+disabled in demo mode. Local development defaults to `DEMO_MODE=false`; set
+`PURCHASE_IMPORTS_PATH` for the purchase workbook or set
+`INVOICE_REGISTER_PATH` for the legacy three-sheet register. The app does not
+claim that OneDrive cloud synchronization has completed.
 
 ### Deployment safety
 

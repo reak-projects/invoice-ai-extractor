@@ -15,11 +15,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 from invoice_models import InvoiceExtraction
 
-REGISTER_FILENAME = "Invoices.xlsx"
 BACKEND_DIR = Path(__file__).resolve().parent
-DEFAULT_REGISTER_PATH = Path(
-    "/Users/regencypatel/Library/CloudStorage/OneDrive-Personal/Invoices.xlsx"
-)
 
 INVOICE_SUMMARY_SHEET = "Invoice summary"
 ITEM_DETAILS_SHEET = "Items detail"
@@ -97,16 +93,18 @@ class InvoiceRegisterResult:
 
 def get_register_path() -> Path:
     configured_path = os.environ.get("INVOICE_REGISTER_PATH", "").strip()
-    if configured_path:
-        path = Path(configured_path).expanduser()
-        if not path.is_absolute():
-            path = BACKEND_DIR / path
-        return path.resolve()
-    return DEFAULT_REGISTER_PATH
+    if not configured_path:
+        raise InvoiceRegisterError(
+            "Set INVOICE_REGISTER_PATH to the existing three-sheet workbook path."
+        )
+    path = Path(configured_path).expanduser()
+    if not path.is_absolute():
+        path = BACKEND_DIR / path
+    return path.resolve()
 
 
 @contextmanager
-def _exclusive_file_lock(path: Path) -> Iterator[None]:
+def exclusive_file_lock(path: Path) -> Iterator[None]:
     if not path.parent.is_dir():
         raise InvoiceRegisterError(
             f"The master workbook folder is unavailable at {path.parent}. "
@@ -161,7 +159,7 @@ def _load_existing_workbook(path: Path):
     return workbook
 
 
-def _save_atomically(workbook: Workbook, path: Path) -> None:
+def save_workbook_atomically(workbook: Workbook, path: Path) -> None:
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.stem}.",
         suffix=".tmp.xlsx",
@@ -182,13 +180,13 @@ def _save_atomically(workbook: Workbook, path: Path) -> None:
             pass
 
 
-def _field_value(field):
+def extracted_field_value(field):
     if field is None or field.status != "found":
         return None
     return field.value
 
 
-def _normalized_identifier(value: object | None) -> str | None:
+def normalize_identifier(value: object | None) -> str | None:
     if value is None:
         return None
     if isinstance(value, float) and value.is_integer():
@@ -200,8 +198,10 @@ def _normalized_identifier(value: object | None) -> str | None:
 
 def _identity(invoice: InvoiceExtraction) -> tuple[str | None, str | None]:
     return (
-        _normalized_identifier(_field_value(invoice.seller.gstin)),
-        _normalized_identifier(_field_value(invoice.invoice.invoice_number)),
+        normalize_identifier(extracted_field_value(invoice.seller.gstin)),
+        normalize_identifier(
+            extracted_field_value(invoice.invoice.invoice_number)
+        ),
     )
 
 
@@ -218,8 +218,8 @@ def _is_duplicate(
     seller_column = headers["Seller GSTIN"]
     number_column = headers["Invoice Number"]
     for row in summary_sheet.iter_rows(min_row=2, values_only=True):
-        stored_seller = _normalized_identifier(row[seller_column])
-        stored_number = _normalized_identifier(row[number_column])
+        stored_seller = normalize_identifier(row[seller_column])
+        stored_number = normalize_identifier(row[number_column])
         if stored_seller == seller_gstin and stored_number == invoice_number:
             return True
     return False
@@ -230,28 +230,28 @@ def _invoice_summary_row(
     validation_status: str,
 ) -> tuple[object, ...]:
     return (
-        _field_value(invoice.invoice.invoice_number),
-        _field_value(invoice.invoice.invoice_date),
-        _field_value(invoice.invoice.due_date),
-        _field_value(invoice.seller.company_name),
-        _field_value(invoice.seller.address),
-        _field_value(invoice.seller.gstin),
-        _field_value(invoice.seller.state),
-        _field_value(invoice.buyer.company_name),
-        _field_value(invoice.buyer.address),
-        _field_value(invoice.buyer.gstin),
-        _field_value(invoice.buyer.state),
-        _field_value(invoice.totals.subtotal),
-        _field_value(invoice.tax.cgst_amount),
-        _field_value(invoice.tax.sgst_amount),
-        _field_value(invoice.tax.igst_amount),
-        _field_value(invoice.tax.total_tax),
-        _field_value(invoice.totals.rounding_adjustment),
-        _field_value(invoice.totals.grand_total),
-        _field_value(invoice.totals.amount_in_words),
-        _field_value(invoice.invoice.irn),
-        _field_value(invoice.invoice.acknowledgement_number),
-        _field_value(invoice.invoice.acknowledgement_date),
+        extracted_field_value(invoice.invoice.invoice_number),
+        extracted_field_value(invoice.invoice.invoice_date),
+        extracted_field_value(invoice.invoice.due_date),
+        extracted_field_value(invoice.seller.company_name),
+        extracted_field_value(invoice.seller.address),
+        extracted_field_value(invoice.seller.gstin),
+        extracted_field_value(invoice.seller.state),
+        extracted_field_value(invoice.buyer.company_name),
+        extracted_field_value(invoice.buyer.address),
+        extracted_field_value(invoice.buyer.gstin),
+        extracted_field_value(invoice.buyer.state),
+        extracted_field_value(invoice.totals.subtotal),
+        extracted_field_value(invoice.tax.cgst_amount),
+        extracted_field_value(invoice.tax.sgst_amount),
+        extracted_field_value(invoice.tax.igst_amount),
+        extracted_field_value(invoice.tax.total_tax),
+        extracted_field_value(invoice.totals.rounding_adjustment),
+        extracted_field_value(invoice.totals.grand_total),
+        extracted_field_value(invoice.totals.amount_in_words),
+        extracted_field_value(invoice.invoice.irn),
+        extracted_field_value(invoice.invoice.acknowledgement_number),
+        extracted_field_value(invoice.invoice.acknowledgement_date),
         datetime.now(timezone.utc).isoformat(timespec="seconds"),
         validation_status,
     )
@@ -261,12 +261,12 @@ def _item_row(invoice_number: object, seller_gstin: object, item) -> tuple[objec
     return (
         invoice_number,
         seller_gstin,
-        _field_value(item.description),
-        _field_value(item.hsn_sac),
-        _field_value(item.quantity),
-        _field_value(item.unit),
-        _field_value(item.rate),
-        _field_value(item.taxable_amount),
+        extracted_field_value(item.description),
+        extracted_field_value(item.hsn_sac),
+        extracted_field_value(item.quantity),
+        extracted_field_value(item.unit),
+        extracted_field_value(item.rate),
+        extracted_field_value(item.taxable_amount),
         None,
         None,
     )
@@ -282,23 +282,23 @@ def _append_row(sheet, values: tuple[object, ...]) -> None:
 
 def _tax_row(invoice: InvoiceExtraction) -> tuple[object, ...]:
     return (
-        _field_value(invoice.invoice.invoice_number),
-        _field_value(invoice.seller.gstin),
-        _field_value(invoice.totals.subtotal),
-        _field_value(invoice.tax.cgst_rate),
-        _field_value(invoice.tax.cgst_amount),
-        _field_value(invoice.tax.sgst_rate),
-        _field_value(invoice.tax.sgst_amount),
-        _field_value(invoice.tax.igst_rate),
-        _field_value(invoice.tax.igst_amount),
-        _field_value(invoice.tax.total_tax),
-        _field_value(invoice.totals.rounding_adjustment),
-        _field_value(invoice.totals.grand_total),
+        extracted_field_value(invoice.invoice.invoice_number),
+        extracted_field_value(invoice.seller.gstin),
+        extracted_field_value(invoice.totals.subtotal),
+        extracted_field_value(invoice.tax.cgst_rate),
+        extracted_field_value(invoice.tax.cgst_amount),
+        extracted_field_value(invoice.tax.sgst_rate),
+        extracted_field_value(invoice.tax.sgst_amount),
+        extracted_field_value(invoice.tax.igst_rate),
+        extracted_field_value(invoice.tax.igst_amount),
+        extracted_field_value(invoice.tax.total_tax),
+        extracted_field_value(invoice.totals.rounding_adjustment),
+        extracted_field_value(invoice.totals.grand_total),
     )
 
 
 def _validate_register_available(path: Path) -> None:
-    with _exclusive_file_lock(path):
+    with exclusive_file_lock(path):
         workbook = _load_existing_workbook(path)
         workbook.close()
 
@@ -324,7 +324,7 @@ def add_invoice(
 ) -> InvoiceRegisterResult:
     path = get_register_path()
     try:
-        with _exclusive_file_lock(path):
+        with exclusive_file_lock(path):
             workbook = _load_existing_workbook(path)
             try:
                 summary_sheet = workbook[INVOICE_SUMMARY_SHEET]
@@ -345,10 +345,10 @@ def add_invoice(
                         message="Duplicate invoice detected — not added.",
                     )
 
-                invoice_number_value = _field_value(
+                invoice_number_value = extracted_field_value(
                     invoice.invoice.invoice_number
                 )
-                seller_gstin_value = _field_value(invoice.seller.gstin)
+                seller_gstin_value = extracted_field_value(invoice.seller.gstin)
                 _append_row(
                     workbook[INVOICE_SUMMARY_SHEET],
                     _invoice_summary_row(invoice, validation_status)
@@ -362,7 +362,7 @@ def add_invoice(
                     workbook[TAX_DETAILS_SHEET],
                     _tax_row(invoice),
                 )
-                _save_atomically(workbook, path)
+                save_workbook_atomically(workbook, path)
             finally:
                 workbook.close()
     except InvoiceRegisterError:

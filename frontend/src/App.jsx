@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 
 import "./App.css";
+import { buildApiUrl, normalizeApiBaseUrl } from "./apiConfig.js";
 
-const API_BASE_URL = (
-  import.meta.env.VITE_API_URL || "http://127.0.0.1:8000"
-).replace(/\/+$/, "");
+const API_BASE_URL = normalizeApiBaseUrl(import.meta.env.VITE_API_URL);
 const ALLOWED_EXTENSIONS = new Set(["pdf", "jpg", "jpeg", "png"]);
 const DEFAULT_MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
@@ -265,6 +264,13 @@ function displayLabel(value) {
   return value.replaceAll("_", " ");
 }
 
+function localDateInputValue() {
+  const today = new Date();
+  const month = String(today.getMonth() + 1).padStart(2, "0");
+  const day = String(today.getDate()).padStart(2, "0");
+  return `${today.getFullYear()}-${month}-${day}`;
+}
+
 function FieldSection({ title, subtitle, icon, fields, highlight = [] }) {
   return (
     <section className="result-card">
@@ -282,6 +288,8 @@ function FieldSection({ title, subtitle, icon, fields, highlight = [] }) {
 
 function App() {
   const [file, setFile] = useState(null);
+  const [receivedDate, setReceivedDate] = useState(localDateInputValue);
+  const [hasCustomReceivedDate, setHasCustomReceivedDate] = useState(false);
   const [message, setMessage] = useState("");
   const [noticeType, setNoticeType] = useState("info");
   const [isUploading, setIsUploading] = useState(false);
@@ -299,7 +307,7 @@ function App() {
     let active = true;
     const loadServiceMode = async () => {
       try {
-        const response = await fetch(`${API_BASE_URL}/`);
+        const response = await fetch(buildApiUrl(API_BASE_URL));
         const config = await response.json();
         if (
           !response.ok ||
@@ -338,6 +346,8 @@ function App() {
     setMessage("");
     setInvoiceResult(null);
     setFile(null);
+    setReceivedDate(localDateInputValue());
+    setHasCustomReceivedDate(false);
     if (!selectedFile) return;
 
     const extension = selectedFile.name.split(".").pop()?.toLowerCase();
@@ -375,13 +385,17 @@ function App() {
 
     const formData = new FormData();
     formData.append("file", file);
+    const receiptDate = hasCustomReceivedDate
+      ? receivedDate
+      : localDateInputValue();
+    formData.append("received_date", receiptDate);
 
     try {
       setIsUploading(true);
       setNotice("Invoice received. Extracting and validating its details…", "info");
       setInvoiceResult(null);
 
-      const response = await fetch(`${API_BASE_URL}/upload-invoice`, {
+      const response = await fetch(buildApiUrl(API_BASE_URL, "/upload-invoice"), {
         method: "POST",
         body: formData,
       });
@@ -462,7 +476,9 @@ function App() {
       setIsDownloading(true);
       setDownloadMessage("");
 
-      const response = await fetch(`${API_BASE_URL}/download-invoice-register`);
+      const response = await fetch(
+        buildApiUrl(API_BASE_URL, "/download-invoice-register"),
+      );
       if (!response.ok) {
         const data = await response.json().catch(() => null);
         throw new Error(
@@ -723,6 +739,20 @@ function App() {
                 </div>
               )}
 
+              <label className="receipt-date-field">
+                <span>Received date</span>
+                <input
+                  type="date"
+                  value={receivedDate}
+                  onChange={(event) => {
+                    const selectedDate = event.target.value;
+                    setReceivedDate(selectedDate || localDateInputValue());
+                    setHasCustomReceivedDate(Boolean(selectedDate));
+                  }}
+                />
+                <small>Defaults to upload date; independent of the invoice date.</small>
+              </label>
+
               <button
                 className="button button-primary upload-submit"
                 type="button"
@@ -929,7 +959,7 @@ function App() {
                     <span className="section-icon"><Icon name="fileSpreadsheet" size={17} /></span>
                     <div>
                       <h3>Line items</h3>
-                      <p>Extracted invoice items</p>
+                      <p>Handwritten MRP is shown separately and is not mapped to the workbook.</p>
                     </div>
                     <span className="items-count">{extraction.items.length} {extraction.items.length === 1 ? "item" : "items"}</span>
                   </div>
@@ -939,21 +969,35 @@ function App() {
                         <thead>
                           <tr>
                             <th>Description</th>
+                            <th>Item code</th>
+                            <th>Brand</th>
                             <th>HSN / SAC</th>
                             <th>Quantity</th>
                             <th>Unit</th>
                             <th>Rate</th>
-                            <th>Taxable amount</th>
+                            <th>Handwritten MRP</th>
+                            <th>Discount %</th>
+                            <th>Extra discount %</th>
+                            <th>N.Rate</th>
+                            <th>GST %</th>
+                            <th>Amount</th>
                           </tr>
                         </thead>
                         <tbody>
                           {extraction.items.map((item, index) => (
                             <tr key={`${item.description?.value || "item"}-${index}`}>
                               <td><FieldValue field={item.description} /></td>
+                              <td><FieldValue field={item.item_code} /></td>
+                              <td><FieldValue field={item.brand} /></td>
                               <td><FieldValue field={item.hsn_sac} /></td>
                               <td><FieldValue field={item.quantity} /></td>
                               <td><FieldValue field={item.unit} /></td>
                               <td><FieldValue field={item.rate} /></td>
+                              <td><FieldValue field={item.handwritten_mrp} /></td>
+                              <td><FieldValue field={item.discount_percentage} /></td>
+                              <td><FieldValue field={item.extra_discount_percentage} /></td>
+                              <td><FieldValue field={item.net_rate} /></td>
+                              <td><FieldValue field={item.gst_percentage} /></td>
                               <td className="numeric-cell"><FieldValue field={item.taxable_amount} /></td>
                             </tr>
                           ))}

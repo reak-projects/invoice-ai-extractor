@@ -16,7 +16,7 @@ services:
       - key: OPENAI_VISION_MODEL
         value: gpt-6-luna
       - key: CORS_ALLOWED_ORIGINS
-        sync: false
+        value: https://invoice-ai-extractor-phi.vercel.app
       - key: MAX_UPLOAD_BYTES
         value: "20971520"
       - key: DEMO_RATE_LIMIT_PER_MINUTE

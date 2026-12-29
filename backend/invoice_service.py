@@ -38,6 +38,11 @@ class InvoiceAnalysisResult:
 EXTRACTION_INSTRUCTIONS = """
 Analyze the supplied invoice image or PDF and extract only information that is visibly
 printed on it. Do not infer, calculate, complete, or guess field values.
+Ignore handwritten notes, annotations, arrows, circles, strike-throughs, and
+corrections when extracting printed fields. Populate `handwritten_mrp` only
+when a handwritten value is explicitly identified as MRP; an unlabeled note
+is not enough to assign that meaning. Use printed table headers and cell
+boundaries to associate each printed value with its own item row.
 
 For every field, return status "found" and its exact value when readable;
 status "missing" with value null when the field is not present; or status
@@ -53,7 +58,18 @@ Extract:
 INVOICE: invoice number, invoice date, due date, IRN, acknowledgement number,
 and acknowledgement date.
 SELLER and BUYER: company name, address, GSTIN, and state.
-ITEMS: description, HSN/SAC, quantity, unit, rate, and taxable amount.
+ITEMS: description, item code, brand, HSN/SAC, quantity, and unit. Extract an
+item code only when it is printed for that line; it is not the HSN/SAC code and
+must not be expanded or normalized. Extract a brand only when explicitly
+printed as a brand for that line; do not infer it from a product name or use
+the seller/customer name. Otherwise mark each field missing or unreadable.
+For each item, extract the printed Rate, DIS%,
+Ex. Disc.%, Dis.Amt, N.Rate, GST %, and Amount separately.
+The `rate` field is the printed Rate column before discounts; it is not N.Rate.
+The `net_rate` field is the printed N.Rate after discounts. The `taxable_amount`
+field is the printed Amount before GST. Do not calculate any of these values.
+Never substitute a handwritten value or a nearby column value when one printed
+field is missing or unreadable.
 TAX: CGST rate and amount, SGST rate and amount, IGST rate and amount, and
 total tax.
 TOTALS: subtotal, rounding adjustment, grand total, and amount in words.

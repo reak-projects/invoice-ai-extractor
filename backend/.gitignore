@@ -7,6 +7,6 @@ __pycache__/
 /data/Invoices.xlsx
 /data/Invoices.xlsx.lock
 /data/.Invoices.*.tmp.xlsx
-/data/onedrive-auth.enc
-/data/onedrive-auth.enc.lock
-/data/onedrive-*.lock
+/data/purchase_imports*.xlsx
+/data/purchase_imports*.xlsx.lock
+/data/.purchase_imports*.tmp.xlsx

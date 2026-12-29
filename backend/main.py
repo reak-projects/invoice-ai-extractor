@@ -3,22 +3,21 @@ import math
 import os
 import time
 from collections import deque
+from datetime import date
 from pathlib import Path
 from threading import Lock
+from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware import Middleware
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
-    RedirectResponse,
     Response,
-    StreamingResponse,
 )
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
 from openai import (
     APIConnectionError,
     APIStatusError,
@@ -40,16 +39,12 @@ from invoice_register import (
     add_invoice,
     ensure_register_exists,
 )
-from onedrive_service import (
-    OneDriveAuthenticationRequired,
-    OneDriveConfigurationError,
-    OneDriveError,
-    OneDriveWorkbookConflict,
-    OneDriveWorkbookNotSelected,
-    OneDriveUnavailable,
-    onedrive_service,
-)
 from invoice_validation import validate_invoice_calculations
+from purchase_import_writer import (
+    add_purchase_import_invoice,
+    ensure_purchase_import_available,
+    is_purchase_import_configured,
+)
 from usage_tracking import build_api_usage
 
 logger = logging.getLogger(__name__)
@@ -220,25 +215,6 @@ app = FastAPI(
 )
 
 
-class OneDriveWorkbookSelection(BaseModel):
-    drive_id: str
-    item_id: str
-
-
-def _onedrive_http_exception(error: OneDriveError) -> HTTPException:
-    if isinstance(error, OneDriveAuthenticationRequired):
-        status_code = 401
-    elif isinstance(error, OneDriveWorkbookConflict):
-        status_code = 409
-    elif isinstance(error, OneDriveWorkbookNotSelected):
-        status_code = 409
-    elif isinstance(error, (OneDriveConfigurationError, OneDriveUnavailable)):
-        status_code = 503
-    else:
-        status_code = 502
-    return HTTPException(status_code=status_code, detail=str(error))
-
-
 def _require_workbook_operations_enabled() -> None:
     if DEMO_MODE:
         raise HTTPException(
@@ -359,7 +335,11 @@ def home():
 def download_invoice_register():
     _require_workbook_operations_enabled()
     try:
-        register_path = ensure_register_exists()
+        register_path = (
+            ensure_purchase_import_available()
+            if is_purchase_import_configured()
+            else ensure_register_exists()
+        )
     except InvoiceRegisterError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
@@ -370,91 +350,13 @@ def download_invoice_register():
     )
 
 
-@app.get("/onedrive/status")
-def get_onedrive_status():
-    _require_workbook_operations_enabled()
-    try:
-        return onedrive_service.status()
-    except OneDriveError as error:
-        raise _onedrive_http_exception(error) from error
-
-
-@app.get("/onedrive/connect")
-def connect_onedrive():
-    _require_workbook_operations_enabled()
-    try:
-        authorization_url = onedrive_service.connect_url()
-    except OneDriveError as error:
-        raise _onedrive_http_exception(error) from error
-    return RedirectResponse(authorization_url, status_code=302)
-
-
-@app.get("/onedrive/callback")
-def onedrive_callback(request: Request):
-    _require_workbook_operations_enabled()
-    try:
-        onedrive_service.complete_auth(dict(request.query_params))
-        outcome = "connected"
-    except OneDriveError as error:
-        logger.warning("Microsoft account authorization did not complete: %s", error)
-        outcome = "error"
-    frontend_url = os.environ.get(
-        "ONEDRIVE_FRONTEND_URL", "http://localhost:5173"
-    ).rstrip("/")
-    return RedirectResponse(f"{frontend_url}/?onedrive={outcome}", status_code=302)
-
-
-@app.get("/onedrive/files")
-async def list_onedrive_workbooks():
-    _require_workbook_operations_enabled()
-    try:
-        return {"workbooks": await onedrive_service.list_workbooks()}
-    except OneDriveError as error:
-        raise _onedrive_http_exception(error) from error
-
-
-@app.put("/onedrive/workbook")
-async def select_onedrive_workbook(selection: OneDriveWorkbookSelection):
-    _require_workbook_operations_enabled()
-    try:
-        workbook = await onedrive_service.select_workbook(
-            selection.drive_id,
-            selection.item_id,
-        )
-    except OneDriveError as error:
-        raise _onedrive_http_exception(error) from error
-    return {"workbook": workbook}
-
-
-@app.delete("/onedrive/connection")
-def disconnect_onedrive():
-    _require_workbook_operations_enabled()
-    try:
-        onedrive_service.disconnect()
-    except OneDriveError as error:
-        raise _onedrive_http_exception(error) from error
-    return {"connected": False, "workbook": None}
-
-
-@app.get("/onedrive/workbook/download")
-async def download_onedrive_workbook():
-    _require_workbook_operations_enabled()
-    try:
-        content, filename = await onedrive_service.download_selected_workbook()
-    except OneDriveError as error:
-        raise _onedrive_http_exception(error) from error
-    safe_filename = filename.replace("\\", "_").replace('"', "_")
-    safe_filename = safe_filename.replace("\r", "").replace("\n", "")
-    return StreamingResponse(
-        iter([content]),
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{safe_filename}"'},
-    )
-
-
 @app.post("/upload-invoice")
-async def upload_invoice(file: UploadFile = File(...)):
+async def upload_invoice(
+    file: Annotated[UploadFile, File()],
+    received_date: Annotated[date | None, Form()] = None,
+):
     processing_started_at = time.perf_counter()
+    receipt_date = received_date if received_date is not None else date.today()
     filename = file.filename or ""
 
     try:
@@ -548,14 +450,20 @@ async def upload_invoice(file: UploadFile = File(...)):
             else "passed"
         )
         try:
-            register_result = add_invoice(
-                analysis.extraction,
-                validation_status=validation_status,
-            )
+            if is_purchase_import_configured():
+                register_result = add_purchase_import_invoice(
+                    analysis.extraction,
+                    received_date=receipt_date,
+                )
+            else:
+                register_result = add_invoice(
+                    analysis.extraction,
+                    validation_status=validation_status,
+                )
         except InvoiceRegisterError as error:
-            logger.error("Invoice register update failed: %s", error)
+            logger.error("Invoice workbook update failed: %s", error)
             failure_message = (
-                f"Excel register write failed; invoice not added. {error}"
+                f"Excel workbook write failed; invoice not added. {error}"
             )
             return JSONResponse(
                 status_code=503,

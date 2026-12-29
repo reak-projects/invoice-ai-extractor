@@ -83,10 +83,18 @@ def make_invoice(
             "items": [
                 {
                     "description": text_value(f"Service {index}", "found"),
+                    "item_code": text_value(),
+                    "brand": text_value(),
+                    "handwritten_mrp": number_value(),
                     "hsn_sac": text_value("9983", "found"),
                     "quantity": number_value(1, "found"),
                     "unit": text_value("item", "found"),
                     "rate": number_value(amount, "found"),
+                    "discount_percentage": number_value(0, "found"),
+                    "extra_discount_percentage": number_value(0, "found"),
+                    "discount_amount": number_value(0, "found"),
+                    "net_rate": number_value(amount, "found"),
+                    "gst_percentage": number_value(5, "found"),
                     "taxable_amount": number_value(amount, "found"),
                 }
                 for index, amount in enumerate(amounts, start=1)
@@ -501,7 +509,7 @@ class InvoiceRegisterTests(unittest.TestCase):
 
         with patch.object(
             invoice_register,
-            "_save_atomically",
+            "save_workbook_atomically",
             side_effect=OSError("simulated workbook write failure"),
         ):
             with self.assertRaises(InvoiceRegisterError):
@@ -534,15 +542,13 @@ class InvoiceRegisterTests(unittest.TestCase):
         finally:
             workbook.close()
 
-    def test_default_register_path_is_the_requested_onedrive_synced_file(self):
+    def test_legacy_register_requires_an_explicit_configured_path(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(
-                invoice_register.get_register_path(),
-                Path(
-                    "/Users/regencypatel/Library/CloudStorage/"
-                    "OneDrive-Personal/Invoices.xlsx"
-                ),
-            )
+            with self.assertRaisesRegex(
+                InvoiceRegisterError,
+                "INVOICE_REGISTER_PATH",
+            ):
+                invoice_register.get_register_path()
 
     def test_upload_adds_after_validation_and_duplicates_are_not_appended(self):
         invoice = make_invoice("INV-UPLOAD")
